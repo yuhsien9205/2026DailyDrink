@@ -1,0 +1,432 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot, query } from 'firebase/firestore';
+import { 
+  Calendar, 
+  List, 
+  BarChart3, 
+  Star, 
+  Search, 
+  Leaf, 
+  ChevronLeft, 
+  ChevronRight,
+  CupSoda,
+  Trophy,
+  Trash2
+} from 'lucide-react';
+
+// --- Firebase Configuration ---
+const firebaseConfig = {
+  apiKey: "AIzaSyCpknibgPk4q9T1Rl53AOK7ToYiErpLMmo",
+  authDomain: "drink-8a1c1.firebaseapp.com",
+  projectId: "drink-8a1c1",
+  storageBucket: "drink-8a1c1.firebasestorage.app",
+  messagingSenderId: "82979344244",
+  appId: "2026drink"
+};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = '2026drink';
+
+// --- American Vintage Theme Colors ---
+const COLORS = {
+  gray: '#909396',
+  coral: '#F19986',
+  red: '#F13635',
+  darkGreen: '#002903',
+  cream: '#DAAC6F',
+  white: '#FFFFFF',
+  bg: '#F8F4E9', // 仿舊紙張色
+  levels: ['#FFFFFF', '#F19986', '#F13635', '#002903'] // 0杯, 1杯, 2杯, 3杯 的顏色
+};
+
+const ICE_OPTIONS = ["無法調整", "正常", "少冰", "微冰", "去冰", "常溫", "溫", "熱"];
+const SUGAR_OPTIONS = ["無法調整", "全糖", "少糖", "半糖", "微糖", "一分糖", "無糖"];
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [activeTab, setActiveTab] = useState('diary');
+  const [records, setRecords] = useState({});
+  const [currentDate, setCurrentDate] = useState(new Date(2026, 0, 1));
+  const [selectedDate, setSelectedDate] = useState(null);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // --- Auth logic ---
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // --- Data Sync ---
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'artifacts', appId, 'users', user.uid, 'drink_records'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const data = {};
+      snapshot.forEach((doc) => {
+        data[doc.id] = doc.data().drinks;
+      });
+      setRecords(data);
+    }, (error) => console.error("Firestore error:", error));
+    return () => unsubscribe();
+  }, [user]);
+
+  const saveRecord = async (dateStr, drinksArray) => {
+    if (!user) return;
+    try {
+      await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'drink_records', dateStr), {
+        drinks: drinksArray,
+        updatedAt: new Date().toISOString()
+      });
+    } catch (err) {
+      console.error("Save failed", err);
+    }
+  };
+
+  const removeRecord = async (dateStr) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'drink_records', dateStr));
+    } catch (err) {
+      console.error("Delete failed", err);
+    }
+  };
+
+  // --- Helper Functions ---
+  const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
+  const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+  
+  const stats = useMemo(() => {
+    let monthlySpend = 0; let monthlySaved = 0; let monthlyCups = 0;
+    let yearlySpend = 0; let yearlySaved = 0; let yearlyCups = 0;
+    const shopCounts = {}; const itemCounts = {}; const allRecordsList = [];
+    const monthlyItems = [];
+
+    Object.keys(records).forEach(date => {
+      const dayDrinks = records[date] || [];
+      const isCurrentMonth = date.startsWith(currentMonthStr);
+      
+      if (dayDrinks.length > 0) {
+        dayDrinks.forEach(d => {
+          const cost = Number(d.price) || 0;
+          const saved = d.ecoCup ? 5 : 0;
+          allRecordsList.push({ ...d, date });
+          yearlySpend += cost; yearlySaved += saved; yearlyCups += 1;
+          shopCounts[d.shop] = (shopCounts[d.shop] || 0) + 1;
+          itemCounts[d.item] = (itemCounts[d.item] || 0) + 1;
+          if (isCurrentMonth) {
+            monthlySpend += cost; monthlySaved += saved; monthlyCups += 1;
+            monthlyItems.push(d);
+          }
+        });
+      }
+    });
+
+    const daysInThisMonth = getDaysInMonth(currentDate.getFullYear(), currentDate.getMonth());
+    const drinkDaysThisMonth = Object.keys(records).filter(d => d.startsWith(currentMonthStr) && records[d].length > 0).length;
+    const monthlyNoDrinkDays = daysInThisMonth - drinkDaysThisMonth;
+    const yearlyNoDrinkDays = 365 - Object.keys(records).filter(d => records[d].length > 0).length;
+
+    return {
+      monthlySpend, monthlySaved, monthlyCups, monthlyNoDrinkDays, 
+      top3: monthlyItems.sort((a, b) => b.rating - a.rating).slice(0, 3),
+      yearlySpend, yearlySaved, yearlyCups, yearlyNoDrinkDays,
+      shopRanking: Object.entries(shopCounts).sort((a, b) => b[1] - a[1]).slice(0, 5),
+      itemRanking: Object.entries(itemCounts).sort((a, b) => b[1] - a[1]).slice(0, 5),
+      allRecordsList
+    };
+  }, [records, currentMonthStr, currentDate]);
+
+  // --- Components ---
+  const Modal = ({ date, onClose }) => {
+    const existing = records[date] || [];
+    const [tempDrinks, setTempDrinks] = useState(
+      existing.length > 0 ? JSON.parse(JSON.stringify(existing)) : [{ shop: '', item: '', type: '自費', price: '', ecoCup: false, rating: 5, ice: '正常', sugar: '全糖' }]
+    );
+
+    const handleDelete = () => {
+      removeRecord(date);
+      onClose();
+    };
+
+    return (
+      <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+        <div className="bg-[#F8F4E9] border-4 border-[#002903] w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 shadow-[8px_8px_0px_0px_#DAAC6F]">
+          <div className="flex justify-between items-center mb-6 border-b-4 border-[#002903] pb-2">
+            <h3 className="text-2xl font-black text-[#F13635] italic uppercase tracking-tighter">Day Record: {date}</h3>
+            <button onClick={onClose} className="font-bold text-[#002903]">CLOSE</button>
+          </div>
+
+          {tempDrinks.map((drink, idx) => (
+            <div key={idx} className="mb-8 p-4 bg-white border-2 border-[#002903] relative shadow-[4px_4px_0px_0px_#909396]">
+              <div className="absolute -top-4 -left-2 bg-[#F13635] text-white px-3 py-1 font-black italic transform -rotate-2 flex items-center gap-2">
+                CUP #{idx + 1}
+                {tempDrinks.length > 1 && (
+                  <button 
+                    onClick={() => setTempDrinks(tempDrinks.filter((_, i) => i !== idx))}
+                    className="ml-2 bg-white text-[#F13635] rounded-full p-0.5"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+              
+              <div className="grid grid-cols-2 gap-4 mt-4">
+                <input className="border-2 border-[#002903] p-2 bg-white uppercase font-bold text-xs" value={drink.shop} onChange={e => { const nd = [...tempDrinks]; nd[idx].shop = e.target.value; setTempDrinks(nd); }} placeholder="STORE" />
+                <input className="border-2 border-[#002903] p-2 bg-white uppercase font-bold text-xs" value={drink.item} onChange={e => { const nd = [...tempDrinks]; nd[idx].item = e.target.value; setTempDrinks(nd); }} placeholder="ITEM" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 mt-4">
+                <div className="flex border-2 border-[#002903]">
+                  <button onClick={() => { const nd = [...tempDrinks]; nd[idx].type = '自費'; setTempDrinks(nd); }} className={`flex-1 py-1 font-black italic text-xs ${drink.type === '自費' ? 'bg-[#002903] text-white' : 'bg-white text-[#002903]'}`}>PAID</button>
+                  <button onClick={() => { const nd = [...tempDrinks]; nd[idx].type = '免費'; setTempDrinks(nd); }} className={`flex-1 py-1 font-black italic text-xs ${drink.type === '免費' ? 'bg-[#002903] text-white' : 'bg-white text-[#002903]'}`}>FREE</button>
+                </div>
+                <input type="number" className="border-2 border-[#002903] p-2 font-bold" value={drink.price} onChange={e => { const nd = [...tempDrinks]; nd[idx].price = e.target.value; setTempDrinks(nd); }} placeholder="PRICE $" />
+              </div>
+
+              <div className="mt-4 flex items-center gap-2 font-black text-[#002903] text-xs italic">
+                <input type="checkbox" checked={drink.ecoCup} onChange={e => { const nd = [...tempDrinks]; nd[idx].ecoCup = e.target.checked; setTempDrinks(nd); }} className="w-5 h-5 accent-[#002903]" />
+                <label className="uppercase">ECO-CUP SAVER (-$5)</label>
+              </div>
+
+              <div className="mt-4 flex gap-1">
+                {[1,2,3,4,5].map(s => (
+                  <Star key={s} size={20} className={s <= drink.rating ? 'fill-[#DAAC6F] text-[#DAAC6F]' : 'text-gray-300'} onClick={() => { const nd = [...tempDrinks]; nd[idx].rating = s; setTempDrinks(nd); }} />
+                ))}
+              </div>
+
+              <div className="mt-4">
+                <p className="text-[10px] font-black uppercase mb-1 text-[#F13635]">Ice Level</p>
+                <div className="flex flex-wrap gap-1">
+                  {ICE_OPTIONS.map(opt => (
+                    <button key={opt} onClick={() => { const nd = [...tempDrinks]; nd[idx].ice = opt; setTempDrinks(nd); }} className={`px-2 py-1 text-[10px] border border-[#002903] font-black ${drink.ice === opt ? 'bg-[#F19986] text-white' : 'bg-white text-[#002903]'}`}>{opt}</button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-4">
+                <p className="text-[10px] font-black uppercase mb-1 text-[#F13635]">Sugar Level</p>
+                <div className="flex flex-wrap gap-1">
+                  {SUGAR_OPTIONS.map(opt => (
+                    <button key={opt} onClick={() => { const nd = [...tempDrinks]; nd[idx].sugar = opt; setTempDrinks(nd); }} className={`px-2 py-1 text-[10px] border border-[#002903] font-black ${drink.sugar === opt ? 'bg-[#DAAC6F] text-white' : 'bg-white text-[#002903]'}`}>{opt}</button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ))}
+
+          <button onClick={() => tempDrinks.length < 3 && setTempDrinks([...tempDrinks, { shop: '', item: '', type: '自費', price: '', ecoCup: false, rating: 5, ice: '正常', sugar: '全糖' }])} className="w-full py-2 border-2 border-dashed border-[#002903] font-black text-[#002903] mb-4 hover:bg-white transition-colors">+ ADD DRINK</button>
+          
+          <div className="flex flex-col gap-3">
+            <button onClick={() => { saveRecord(date, tempDrinks.filter(d => d.shop)); onClose(); }} className="w-full bg-[#F13635] text-white py-4 font-black text-xl italic border-2 border-[#002903] shadow-[4px_4px_0px_0px_#002903] active:translate-x-1 active:translate-y-1 active:shadow-none transition-all uppercase">SAVE CHANGES</button>
+            
+            {existing.length > 0 && (
+              <button onClick={handleDelete} className="w-full bg-[#909396] text-white py-2 font-black text-sm italic border-2 border-[#002903] active:translate-x-1 active:translate-y-1 transition-all uppercase flex items-center justify-center gap-2">
+                <Trash2 size={16} /> DELETE ALL RECORDS
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderCalendar = () => {
+    const year = currentDate.getFullYear();
+    const month = currentDate.getMonth();
+    const firstDay = new Date(year, month, 1).getDay();
+    const days = getDaysInMonth(year, month);
+    const monthNames = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+
+    const cells = [];
+    for (let i = 0; i < firstDay; i++) cells.push(<div key={`e-${i}`} />);
+    for (let d = 1; d <= days; d++) {
+      const dStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const cups = records[dStr]?.length || 0;
+      cells.push(
+        <div 
+          key={d} onClick={() => setSelectedDate(dStr)}
+          className="h-14 border border-[#002903] flex flex-col items-center justify-center cursor-pointer font-black text-lg transition-transform hover:scale-105 active:scale-95"
+          style={{ backgroundColor: COLORS.levels[Math.min(cups, 3)], color: cups >= 2 ? 'white' : '#002903' }}
+        >
+          {d}
+          {cups > 0 && <div className="text-[8px] font-black mt-1 opacity-80">{cups} {cups === 1 ? 'CUP' : 'CUPS'}</div>}
+        </div>
+      );
+    }
+
+    return (
+      <div className="bg-white border-4 border-[#002903] p-4 shadow-[10px_10px_0px_0px_#DAAC6F]">
+        <div className="flex justify-between items-center mb-4 border-b-2 border-[#002903] pb-2">
+          <button onClick={() => setCurrentDate(new Date(year, month - 1))} className="p-1 border-2 border-[#002903] hover:bg-[#F8F4E9]"><ChevronLeft /></button>
+          <h2 className="text-2xl font-black italic text-[#F13635] uppercase tracking-tighter">{monthNames[month]} {year}</h2>
+          <button onClick={() => setCurrentDate(new Date(year, month + 1))} className="p-1 border-2 border-[#002903] hover:bg-[#F8F4E9]"><ChevronRight /></button>
+        </div>
+        <div className="grid grid-cols-7 gap-1">
+          {['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'].map(h => <div key={h} className="text-center text-[10px] font-black text-[#002903] italic">{h}</div>)}
+          {cells}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen pb-32" style={{ backgroundColor: COLORS.bg }}>
+      <header className="bg-[#F13635] p-6 border-b-8 border-[#002903] text-white">
+        <div className="max-w-4xl mx-auto flex justify-between items-end">
+          <div>
+            <h1 className="text-4xl md:text-6xl font-black italic uppercase tracking-tighter leading-none">Soda & Tea</h1>
+            <p className="font-bold text-sm tracking-widest mt-2 bg-white text-[#F13635] inline-block px-2 uppercase transform -rotate-1">2026 RECAP SYSTEM</p>
+          </div>
+          <CupSoda size={48} className="hidden md:block" />
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto p-4 md:p-8">
+        {activeTab === 'diary' && (
+          <div className="space-y-8">
+            <div className="grid grid-cols-3 gap-4">
+              <div className="bg-[#DAAC6F] border-4 border-[#002903] p-4 shadow-[4px_4px_0px_0px_#002903] text-center">
+                <p className="text-[10px] font-black uppercase text-[#002903] mb-1">Monthly Cost</p>
+                <p className="text-2xl font-black text-white italic">${stats.monthlySpend}</p>
+                <p className="text-[10px] font-bold text-[#002903] mt-1 border-t border-[#002903]/20 pt-1">SAVE ${stats.monthlySaved}</p>
+              </div>
+              <div className="bg-[#F19986] border-4 border-[#002903] p-4 shadow-[4px_4px_0px_0px_#002903] text-center">
+                <p className="text-[10px] font-black uppercase text-[#002903] mb-1">Sober Days</p>
+                <p className="text-2xl font-black text-white italic">{stats.monthlyNoDrinkDays}</p>
+              </div>
+              <div className="bg-[#002903] border-4 border-[#002903] p-4 shadow-[4px_4px_0px_0px_#DAAC6F] text-center">
+                <p className="text-[10px] font-black uppercase text-white mb-1">Total Cups</p>
+                <p className="text-2xl font-black text-[#DAAC6F] italic">{stats.monthlyCups}</p>
+              </div>
+            </div>
+
+            {renderCalendar()}
+
+            <div className="bg-white border-4 border-[#002903] p-6 shadow-[8px_8px_0px_0px_#909396]">
+              <h3 className="text-xl font-black italic uppercase text-[#F13635] mb-4 border-b-2 border-[#F13635] inline-block">Monthly Favorites</h3>
+              <div className="space-y-3">
+                {stats.top3.map((item, i) => (
+                  <div key={i} className="flex justify-between items-center border-b border-dashed border-[#002903] py-2">
+                    <div>
+                      <p className="font-black text-[#002903] uppercase">{item.item}</p>
+                      <p className="text-xs font-bold text-[#909396] uppercase italic">{item.shop}</p>
+                    </div>
+                    <div className="text-[#DAAC6F] font-bold">
+                       {Array.from({length: item.rating}).map((_, idx) => <span key={idx}>★</span>)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'list' && (
+          <div className="space-y-6">
+            <div className="bg-white border-4 border-[#002903] p-4 flex gap-4 shadow-[6px_6px_0px_0px_#002903]">
+              <Search className="text-[#002903]" />
+              <input className="flex-1 bg-transparent font-black outline-none uppercase italic" placeholder="SEARCH RECORDS..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
+            </div>
+            <div className="bg-white border-4 border-[#002903] overflow-hidden">
+              <table className="w-full text-left">
+                <thead className="bg-[#002903] text-white font-black italic text-xs uppercase">
+                  <tr>
+                    <th className="p-3">DATE</th>
+                    <th className="p-3">STORE</th>
+                    <th className="p-3">ITEM</th>
+                    <th className="p-3">RATING</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y-2 divide-[#002903]">
+                  {stats.allRecordsList.filter(r => r.shop.toLowerCase().includes(searchTerm.toLowerCase()) || r.item.toLowerCase().includes(searchTerm.toLowerCase())).map((r, i) => (
+                    <tr key={i} className="font-bold text-sm hover:bg-[#F8F4E9] transition-colors">
+                      <td className="p-3 text-[10px] font-black">{r.date.slice(5)}</td>
+                      <td className="p-3 text-[#F13635] uppercase italic">{r.shop}</td>
+                      <td className="p-3 uppercase">{r.item}</td>
+                      <td className="p-3 text-[#DAAC6F]">{'★'.repeat(r.rating)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'analysis' && (
+          <div className="space-y-8">
+            <div className="flex justify-center gap-4">
+              <div className="bg-white border-4 border-[#002903] p-4 shadow-[6px_6px_0px_0px_#F13635] text-center w-36">
+                <Trophy size={24} className="mx-auto text-[#DAAC6F] mb-1" />
+                <p className="text-[10px] font-black uppercase leading-none">Yearly Cups</p>
+                <p className="text-2xl font-black italic leading-tight">{stats.yearlyCups} <span className="text-[10px]">PCS</span></p>
+              </div>
+              <div className="bg-white border-4 border-[#002903] p-4 shadow-[6px_6px_0px_0px_#002903] text-center w-36">
+                <Leaf size={24} className="mx-auto text-[#002903] mb-1" />
+                <p className="text-[10px] font-black uppercase leading-none">No Drink Days</p>
+                <p className="text-2xl font-black italic leading-tight">{stats.yearlyNoDrinkDays} <span className="text-[10px]">DAYS</span></p>
+              </div>
+            </div>
+
+            <div className="bg-[#002903] text-white p-8 border-4 border-[#F13635] shadow-[12px_12px_0px_0px_#DAAC6F] transform -rotate-1">
+              <p className="text-sm font-black tracking-widest uppercase mb-2">Total Annual Expenditure</p>
+              <h2 className="text-6xl font-black italic mb-4">${stats.yearlySpend}</h2>
+              <div className="bg-white text-[#002903] p-2 inline-block font-black text-xs uppercase transform rotate-1">
+                Eco-Cup Savings: ${stats.yearlySaved}
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-6">
+              <div className="bg-white border-4 border-[#002903] p-6">
+                <h4 className="font-black italic text-xl uppercase mb-4 text-[#F13635] border-b-2 border-[#F13635]">Top Stores</h4>
+                {stats.shopRanking.map(([name, count], i) => (
+                  <div key={i} className="flex justify-between items-center mb-2 font-black text-sm uppercase italic">
+                    <span>{i+1}. {name}</span>
+                    <span className="bg-[#DAAC6F] text-white px-2 italic">{count}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="bg-white border-4 border-[#002903] p-6">
+                <h4 className="font-black italic text-xl uppercase mb-4 text-[#F13635] border-b-2 border-[#F13635]">Top Items</h4>
+                {stats.itemRanking.map(([name, count], i) => (
+                  <div key={i} className="flex justify-between items-center mb-2 font-black text-sm uppercase italic">
+                    <span>{i+1}. {name}</span>
+                    <span className="bg-[#002903] text-white px-2 italic">{count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <nav className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-white border-4 border-[#002903] p-2 shadow-[8px_8px_0px_0px_#002903] flex gap-2 z-40">
+        {[
+          { id: 'diary', icon: Calendar, label: 'LOG' },
+          { id: 'list', icon: List, label: 'LIST' },
+          { id: 'analysis', icon: BarChart3, label: 'STATS' }
+        ].map(tab => (
+          <button 
+            key={tab.id} onClick={() => setActiveTab(tab.id)}
+            className={`flex items-center gap-2 px-6 py-2 font-black italic transition-all uppercase ${activeTab === tab.id ? 'bg-[#F13635] text-white' : 'text-[#002903] hover:bg-[#F8F4E9]'}`}
+          >
+            <tab.icon size={18} />
+            <span className="hidden sm:inline">{tab.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {selectedDate && <Modal date={selectedDate} onClose={() => setSelectedDate(null)} />}
+    </div>
+  );
+}
